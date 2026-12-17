@@ -1,0 +1,74 @@
+all:
+
+  vars:
+
+    ansible_user: yandri
+
+    ansible_password: "123"
+
+    ansible_become: true
+
+    ansible_become_method: enable
+
+    ansible_become_pass: "123"
+
+    ansible_connection: ansible.netcommon.network_cli
+
+    ansible_network_os: cisco.ios.ios
+
+    netmiko_device_type: cisco_ios
+
+
+  children:
+
+    routers:
+
+      hosts:
+
+        R1-029:
+
+          ansible_host: 10.0.137.187
+
+          target_hostname: R1-029
+
+
+    switches:
+
+      hosts:
+
+        CORE-029:
+
+          ansible_host: 10.0.137.75
+
+          target_hostname: CORE-029
+
+        S1-029:
+
+          ansible_host: 10.0.137.26
+
+          target_hostname: S1-029
+
+        S2-029:
+
+          ansible_host: 10.0.137.171
+
+          target_hostname: S2-029
+
+        S3-029:
+
+          ansible_host: 10.0.137.74
+
+          target_hostname: S3-029
+
+        S4-029:
+
+          ansible_host: 10.0.137.219
+
+          target_hostname: S4-029
+
+        S5-029:
+
+          ansible_host: 10.0.137.122
+
+          target_hostname: S5-029
+
