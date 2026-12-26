@@ -1,3 +1,17 @@
+#!/usr/bin/env python3
+
+
+"""
+
+AUTOMATION NETWORK GUARDIAN
+
+TASK 4 - NPM 029
+
+WATCH + AUTO-HEAL + VERIFY + INCIDENT REPORT
+
+"""
+
+
 import csv
 
 import os
@@ -6,12 +20,16 @@ import re
 
 import time
 
+import shutil
+
+import subprocess
+
+import yaml
+
+
 from datetime import datetime
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-
-
-import yaml
 
 from netmiko import ConnectHandler
 
@@ -30,7 +48,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def load_yaml(filename):
 
-    """Membaca konfigurasi YAML."""
+    """Membaca file konfigurasi YAML."""
 
 
     filepath = os.path.join(BASE_DIR, filename)
@@ -54,7 +72,15 @@ SYSLOG_SERVER = POLICY["syslog_server"]
 
 POLL_INTERVAL = POLICY["guardian"]["poll_interval"]
 
-MAX_CYCLES = 2
+
+MAX_CYCLES = 3
+
+
+MAX_HEAL_ATTEMPTS = POLICY["guardian"].get(
+
+    "max_heal_attempts", 3
+
+)
 
 
 CSV_FILE = os.path.join(
@@ -62,6 +88,33 @@ CSV_FILE = os.path.join(
     BASE_DIR,
 
     f"monitoring_log_{NPM_XYZ}.csv"
+
+)
+
+
+REPORT_FILE = os.path.join(
+
+    BASE_DIR,
+
+    f"incident_report_{NPM_XYZ}.md"
+
+)
+
+
+PLAYBOOK = os.path.join(
+
+    BASE_DIR,
+
+    "deploy_golden.yaml"
+
+)
+
+
+INVENTORY_FILE = os.path.join(
+
+    BASE_DIR,
+
+    "inventory.yaml"
 
 )
 
@@ -163,13 +216,65 @@ def load_devices():
 
 def check_hostname(connection, expected):
 
-    """Memeriksa hostname perangkat."""
+    """Memeriksa hostname langsung dari running-config."""
 
 
-    prompt = connection.find_prompt().strip()
+    output = connection.send_command(
+
+        "show running-config | include ^hostname",
+
+        strip_prompt=True,
+
+        strip_command=True,
+
+    )
 
 
-    actual = re.sub(r"[#>]\s*$", "", prompt).strip()
+    actual = ""
+
+
+    for line in output.splitlines():
+
+
+        line = line.strip()
+
+
+        match = re.match(
+
+            r"^hostname\s+(\S+)\s*\$",
+
+            line,
+
+            re.IGNORECASE,
+
+        )
+
+
+        if match:
+
+            actual = match.group(1).strip()
+
+            break
+
+
+    if not actual:
+
+
+        prompt = connection.find_prompt().strip()
+
+
+        actual = re.sub(
+
+            r"[#>]\s*\$",
+
+            "",
+
+            prompt,
+
+        ).strip()
+
+
+    actual = actual.strip().rstrip("#>").strip()
 
 
     status = (
@@ -183,7 +288,19 @@ def check_hostname(connection, expected):
     )
 
 
-    return "GS-01", "hostname", expected, actual, status
+    return (
+
+        "GS-01",
+
+        "hostname",
+
+        expected,
+
+        actual,
+
+        status,
+
+    )
 
 
 
@@ -196,12 +313,12 @@ def check_hostname(connection, expected):
 
 def check_syslog(connection, expected):
 
-    """Memeriksa konfigurasi Syslog."""
+    """Memeriksa konfigurasi Syslog server."""
 
 
     output = connection.send_command(
 
-        "show running-config"
+        "show running-config | include ^logging host"
 
     )
 
@@ -215,50 +332,21 @@ def check_syslog(connection, expected):
 
         for line in output.splitlines()
 
-        if "logging" in line.lower()
+        if line.strip()
 
     ]
 
 
-    found = any(
-
-        re.search(
-
-            rf"^logging\s+(?:host\s+)?{re.escape(expected)}(?:\s|$)",
-
-            line,
-
-            re.IGNORECASE,
-
-        )
-
-        for line in lines
-
-    )
+    if expected_line in lines:
 
 
-    if found:
-
-        actual = next(
-
-            line for line in lines
-
-            if re.search(
-
-                rf"^logging\s+(?:host\s+)?{re.escape(expected)}(?:\s|$)",
-
-                line,
-
-                re.IGNORECASE,
-
-            )
-
-        )
+        actual = expected_line
 
         status = "COMPLIANT"
 
 
     elif lines:
+
 
         actual = "; ".join(lines)
 
@@ -267,12 +355,25 @@ def check_syslog(connection, expected):
 
     else:
 
+
         actual = "missing"
 
         status = "DRIFT"
 
 
-    return "GS-02", "syslog", expected_line, actual, status
+    return (
+
+        "GS-02",
+
+        "syslog",
+
+        expected_line,
+
+        actual,
+
+        status,
+
+    )
 
 
 
@@ -290,16 +391,9 @@ def check_loopback(connection, policy):
 
     name = policy["name"]
 
-    expected_ip = f"{policy['ip']}/32"
+    expected_ip = policy["ip"]
 
     expected_description = policy["description"]
-
-
-    interface_output = connection.send_command(
-
-        f"show interfaces {name}"
-
-    )
 
 
     config_output = connection.send_command(
@@ -309,102 +403,155 @@ def check_loopback(connection, policy):
     )
 
 
-    ip_output = connection.send_command(
+    actual_description = ""
 
-        f"show ip interface {name}"
+
+    for line in config_output.replace(
+
+        "\r", ""
+
+    ).splitlines():
+
+
+        line = line.strip()
+
+
+        if line.lower().startswith("description "):
+
+
+            actual_description = line.split(
+
+                None, 1
+
+            )[1].strip()
+
+
+            break
+
+
+    if not actual_description:
+
+
+        config_output = connection.send_command(
+
+            f"show running-config | section ^interface {name}"
+
+        )
+
+
+        for line in config_output.replace(
+
+            "\r", ""
+
+        ).splitlines():
+
+
+            line = line.strip()
+
+
+            if line.lower().startswith("description "):
+
+
+                actual_description = line.split(
+
+                    None, 1
+
+                )[1].strip()
+
+
+                break
+
+
+    brief_output = connection.send_command(
+
+        f"show ip interface brief | include ^{name}"
 
     )
+
+
+    interface_columns = None
+
+
+    for line in brief_output.replace(
+
+        "\r", ""
+
+    ).splitlines():
+
+
+        columns = line.split()
+
+
+        if columns and columns[0].lower() == name.lower():
+
+
+            interface_columns = columns
+
+            break
 
 
     problems = []
 
 
-    if re.search(
-
-        rf"{re.escape(name)} is up, line protocol is up",
-
-        interface_output,
-
-        re.IGNORECASE,
-
-    ):
-
-        actual_status = "up"
+    if interface_columns and len(interface_columns) >= 6:
 
 
-    elif "administratively down" in interface_output.lower():
+        actual_ip = interface_columns[1]
 
-        actual_status = "shutdown"
+        actual_status = interface_columns[-2].lower()
 
-        problems.append("shutdown")
+        actual_protocol = interface_columns[-1].lower()
 
 
     else:
 
-        actual_status = "down"
 
-        problems.append("down")
+        actual_ip = "missing"
 
+        actual_status = "unknown"
 
-    ip_match = re.search(
-
-        r"Internet address is (\S+)",
-
-        ip_output,
-
-        re.IGNORECASE,
-
-    )
+        actual_protocol = "unknown"
 
 
-    actual_ip = (
+    if actual_status != "up" or actual_protocol != "up":
 
-        ip_match.group(1)
-
-        if ip_match
-
-        else "missing"
-
-    )
-
-
-    if actual_ip != expected_ip:
-
-        problems.append(f"IP {actual_ip}")
-
-
-    description_match = re.search(
-
-        r"^\s*description\s+(.+)$",
-
-        config_output,
-
-        re.MULTILINE | re.IGNORECASE,
-
-    )
-
-
-    actual_description = (
-
-        description_match.group(1).strip()
-
-        if description_match
-
-        else "missing"
-
-    )
-
-
-    if actual_description != expected_description:
 
         problems.append(
 
-            f"description {actual_description}"
+            f"status {actual_status}/{actual_protocol}"
 
         )
 
 
+    if actual_ip != expected_ip:
+
+
+        problems.append(
+
+            f"IP {actual_ip}"
+
+        )
+
+
+    if actual_description != expected_description:
+
+
+        problems.append(
+
+            f"description {actual_description or 'missing'}"
+
+        )
+
+
+    expected = (
+
+        f"up, {expected_ip}/32, {expected_description}"
+
+    )
+
+
     if problems:
+
 
         actual = "; ".join(problems)
 
@@ -413,27 +560,32 @@ def check_loopback(connection, policy):
 
     else:
 
+
         actual = (
 
-            f"{actual_status}, IP {actual_ip}, "
+            f"up, IP {actual_ip}/32, "
 
             "description correct"
 
         )
 
+
         status = "COMPLIANT"
 
 
-    expected = (
+    return (
 
-        f"up, {expected_ip}, "
+        "GS-03",
 
-        f"{expected_description}"
+        name,
+
+        expected,
+
+        actual,
+
+        status,
 
     )
-
-
-    return "GS-03", name, expected, actual, status
 
 
 
@@ -477,6 +629,7 @@ def check_vlan(connection, policy):
 
     if match:
 
+
         actual_name = match.group(1)
 
         actual = f"VLAN {vlan_id} {actual_name}"
@@ -495,12 +648,25 @@ def check_vlan(connection, policy):
 
     else:
 
+
         actual = "missing"
 
         status = "DRIFT"
 
 
-    return "GS-04", "VLAN", expected, actual, status
+    return (
+
+        "GS-04",
+
+        "VLAN",
+
+        expected,
+
+        actual,
+
+        status,
+
+    )
 
 
 
@@ -513,7 +679,7 @@ def check_vlan(connection, policy):
 
 def poll_device(device, cycle):
 
-    """Memeriksa satu perangkat dengan satu sesi SSH."""
+    """Memeriksa satu perangkat menggunakan Netmiko."""
 
 
     timestamp = datetime.now().astimezone().isoformat(
@@ -528,14 +694,31 @@ def poll_device(device, cycle):
 
     checks = [
 
-        ("GS-01", "hostname", device["target_hostname"]),
+        (
 
-        ("GS-02", "syslog", SYSLOG_SERVER),
+            "GS-01",
+
+            "hostname",
+
+            device["target_hostname"],
+
+        ),
+
+        (
+
+            "GS-02",
+
+            "syslog",
+
+            SYSLOG_SERVER,
+
+        ),
 
     ]
 
 
     if is_router:
+
 
         checks.append((
 
@@ -547,7 +730,9 @@ def poll_device(device, cycle):
 
         ))
 
+
     else:
+
 
         checks.append((
 
@@ -567,6 +752,7 @@ def poll_device(device, cycle):
 
     try:
 
+
         connection = ConnectHandler(
 
             device_type=device["device_type"],
@@ -581,10 +767,6 @@ def poll_device(device, cycle):
 
             timeout=60,
 
-            banner_timeout=60,
-
-            auth_timeout=60,
-
         )
 
 
@@ -598,25 +780,65 @@ def poll_device(device, cycle):
 
             if code == "GS-01":
 
-                result = check_hostname(connection, expected)
+
+                result = check_hostname(
+
+                    connection,
+
+                    expected,
+
+                )
 
 
             elif code == "GS-02":
 
-                result = check_syslog(connection, expected)
+
+                result = check_syslog(
+
+                    connection,
+
+                    expected,
+
+                )
 
 
             elif code == "GS-03":
 
-                result = check_loopback(connection, expected)
+
+                result = check_loopback(
+
+                    connection,
+
+                    expected,
+
+                )
 
 
             else:
 
-                result = check_vlan(connection, expected)
+
+                result = check_vlan(
+
+                    connection,
+
+                    expected,
+
+                )
 
 
-            result_code, result_item, exp, actual, status = result
+            (
+
+                result_code,
+
+                result_item,
+
+                exp,
+
+                actual,
+
+                status,
+
+            ) = result
 
 
             rows.append({
@@ -650,7 +872,9 @@ def poll_device(device, cycle):
 
             if isinstance(expected, dict):
 
+
                 if code == "GS-03":
+
 
                     exp = (
 
@@ -662,7 +886,9 @@ def poll_device(device, cycle):
 
                     )
 
+
                 else:
+
 
                     exp = (
 
@@ -675,10 +901,12 @@ def poll_device(device, cycle):
 
             elif code == "GS-02":
 
+
                 exp = f"logging host {expected}"
 
 
             else:
+
 
                 exp = expected
 
@@ -708,6 +936,7 @@ def poll_device(device, cycle):
 
     finally:
 
+
         if connection is not None:
 
             connection.disconnect()
@@ -726,7 +955,7 @@ def poll_device(device, cycle):
 
 def poll_all(devices, cycle):
 
-    """Memeriksa semua perangkat secara paralel."""
+    """Memeriksa seluruh perangkat secara paralel."""
 
 
     results = []
@@ -747,7 +976,7 @@ def poll_all(devices, cycle):
 
                 device,
 
-                cycle
+                cycle,
 
             ): device
 
@@ -774,7 +1003,7 @@ def poll_all(devices, cycle):
 
 def initialize_csv():
 
-    """Membuat CSV jika belum tersedia."""
+    """Membuat file CSV jika belum tersedia."""
 
 
     if (
@@ -784,6 +1013,7 @@ def initialize_csv():
         or os.path.getsize(CSV_FILE) == 0
 
     ):
+
 
         with open(
 
@@ -844,20 +1074,197 @@ def write_csv(rows):
 
 # ==================================================
 
-# 10. MAIN MONITORING
+# 10. INCIDENT REPORT
+
+# ==================================================
+
+
+def write_report(content):
+
+    """Menambahkan catatan ke incident report."""
+
+
+    with open(
+
+        REPORT_FILE,
+
+        "a",
+
+        encoding="utf-8",
+
+    ) as file:
+
+
+        file.write(content + "\n\n")
+
+
+
+def create_incident_report(number, timestamp, drift_rows):
+
+    """Mencatat perangkat yang mengalami DRIFT."""
+
+
+    content = [
+
+        f"## Incident #{number}",
+
+        f"- Detected: {timestamp}",
+
+        "",
+
+        "| Device | Check | Item | Expected | Actual |",
+
+        "|---|---|---|---|---|",
+
+    ]
+
+
+    for row in drift_rows:
+
+
+        content.append(
+
+            f"| {row['device']} "
+
+            f"| {row['code']} "
+
+            f"| {row['item']} "
+
+            f"| {row['expected']} "
+
+            f"| {row['actual']} |"
+
+        )
+
+
+    write_report("\n".join(content))
+
+
+
+# ==================================================
+
+# 11. AUTO-HEAL
+
+# ==================================================
+
+
+def run_ansible(hosts):
+
+    """Menjalankan Golden State pada perangkat DRIFT."""
+
+
+    ansible_playbook = (
+
+        shutil.which("ansible-playbook")
+
+        or "ansible-playbook"
+
+    )
+
+
+    command = [
+
+        ansible_playbook,
+
+        "-i",
+
+        INVENTORY_FILE,
+
+        PLAYBOOK,
+
+        "--limit",
+
+        ",".join(hosts),
+
+    ]
+
+
+    print(
+
+        "\n[AUTO-HEAL] Running: "
+
+        f"deploy_golden.yaml --limit {','.join(hosts)}"
+
+    )
+
+
+    try:
+
+
+        result = subprocess.run(
+
+            command,
+
+            cwd=BASE_DIR,
+
+            capture_output=True,
+
+            text=True,
+
+            timeout=300,
+
+        )
+
+
+        output = (
+
+            (result.stdout or "")
+
+            + "\n"
+
+            + (result.stderr or "")
+
+        )
+
+
+        print(output)
+
+
+        recap_position = output.find("PLAY RECAP")
+
+
+        if recap_position >= 0:
+
+            recap = output[recap_position:]
+
+        else:
+
+            recap = output[-3000:]
+
+
+        return result.returncode, recap
+
+
+    except subprocess.TimeoutExpired:
+
+
+        return 124, "Ansible timeout after 300 seconds."
+
+
+    except Exception as error:
+
+
+        return 1, str(error)
+
+
+
+# ==================================================
+
+# 12. TASK 4 MAIN
 
 # ==================================================
 
 
 def main():
 
-    """Menjalankan Guardian Watch selama dua siklus."""
+    """Menjalankan Watch, Auto-Heal, Verify, dan Report."""
 
 
     devices = load_devices()
 
 
     if len(devices) != 7:
+
 
         raise ValueError(
 
@@ -884,7 +1291,16 @@ def main():
 
         f"\n[GUARDIAN-{NPM_XYZ}] "
 
-        f"Monitoring {names} every {POLL_INTERVAL}s"
+        f"Task 4 monitoring {names}"
+
+    )
+
+
+    print(
+
+        f"[GUARDIAN-{NPM_XYZ}] "
+
+        f"Maximum cycles: {MAX_CYCLES}"
 
     )
 
@@ -898,100 +1314,515 @@ def main():
     }
 
 
-    for cycle in range(1, MAX_CYCLES + 1):
+    cycle = 0
+
+    incident_number = 0
+
+    incident = None
 
 
-        start_time = time.perf_counter()
+    try:
 
 
-        current_time = datetime.now().astimezone().strftime(
-
-            "%Y-%m-%d %H:%M:%S"
-
-        )
+        while cycle < MAX_CYCLES:
 
 
-        print(f"\n[{current_time}] === cycle {cycle} ===")
+            cycle += 1
+
+            start_time = time.perf_counter()
 
 
-        rows = poll_all(devices, cycle)
+            current_time = datetime.now().astimezone().strftime(
 
-
-        rows.sort(
-
-            key=lambda row: (
-
-                device_order[row["device"]],
-
-                row["code"],
+                "%Y-%m-%d %H:%M:%S"
 
             )
-
-        )
-
-
-        write_csv(rows)
-
-
-        for row in rows:
-
-
-            if row["status"] == "COMPLIANT":
-
-                symbol = "OK"
-
-            elif row["status"] == "DRIFT":
-
-                symbol = "DRIFT"
-
-            else:
-
-                symbol = "UNREACHABLE"
 
 
             print(
 
-                f"[{symbol}] {row['device']} "
+                f"\n[{current_time}] === cycle "
 
-                f"{row['code']} {row['item']} | "
-
-                f"expected: {row['expected']} | "
-
-                f"actual: {row['actual']}"
+                f"{cycle}/{MAX_CYCLES} ==="
 
             )
 
 
-        elapsed = time.perf_counter() - start_time
+            # --------------------------------------
+
+            # MONITORING
+
+            # --------------------------------------
+
+
+            rows = poll_all(devices, cycle)
+
+
+            rows.sort(
+
+                key=lambda row: (
+
+                    device_order[row["device"]],
+
+                    row["code"],
+
+                )
+
+            )
+
+
+            drift_rows = [
+
+                row for row in rows
+
+                if row["status"] == "DRIFT"
+
+            ]
+
+
+            unreachable_devices = {
+
+                row["device"]
+
+                for row in rows
+
+                if row["status"] == "UNREACHABLE"
+
+            }
+
+
+            drift_devices = sorted({
+
+                row["device"]
+
+                for row in drift_rows
+
+                if row["device"] not in unreachable_devices
+
+            })
+
+
+            # --------------------------------------
+
+            # INCIDENT DETECTION
+
+            # --------------------------------------
+
+
+            if drift_rows and incident is None:
+
+
+                incident_number += 1
+
+
+                detected_at = datetime.now().astimezone()
+
+
+                incident = {
+
+                    "number": incident_number,
+
+                    "started_at": detected_at,
+
+                    "attempts": 0,
+
+                    "devices": set(),
+
+                    "escalated": False,
+
+                }
+
+
+                print(
+
+                    f"\n[INCIDENT #{incident_number}] "
+
+                    "DRIFT detected."
+
+                )
+
+
+                create_incident_report(
+
+                    incident_number,
+
+                    detected_at.isoformat(
+
+                        timespec="seconds"
+
+                    ),
+
+                    drift_rows,
+
+                )
+
+
+            if incident is not None:
+
+                incident["devices"].update(drift_devices)
+
+
+            # --------------------------------------
+
+            # AUTO-HEAL
+
+            # --------------------------------------
+
+
+            if incident is not None and drift_rows:
+
+
+                if incident["attempts"] < MAX_HEAL_ATTEMPTS:
+
+
+                    if drift_devices:
+
+
+                        incident["attempts"] += 1
+
+
+                        print(
+
+                            f"\n[AUTO-HEAL] "
+
+                            f"attempt {incident['attempts']}/"
+
+                            f"{MAX_HEAL_ATTEMPTS}"
+
+                        )
+
+
+                        print(
+
+                            "[AUTO-HEAL] Target devices: "
+
+                            + ", ".join(drift_devices)
+
+                        )
+
+
+                        for row in rows:
+
+
+                            if (
+
+                                row["device"] in drift_devices
+
+                                and row["status"] == "DRIFT"
+
+                            ):
+
+
+                                row["action"] = "TRIGGER_ANSIBLE"
+
+
+                        exit_code, recap = run_ansible(
+
+                            drift_devices
+
+                        )
+
+
+                        print(
+
+                            f"[AUTO-HEAL] Ansible exit code: "
+
+                            f"{exit_code}"
+
+                        )
+
+
+                        write_report(
+
+                            f"### Remediation attempt "
+
+                            f"{incident['attempts']}\n"
+
+                            f"- Target: {', '.join(drift_devices)}\n"
+
+                            f"- Exit code: {exit_code}\n\n"
+
+                            f"```text\n{recap}\n```"
+
+                        )
+
+
+                    else:
+
+
+                        print(
+
+                            "[WARNING] No reachable DRIFT "
+
+                            "device available for Auto-Healing."
+
+                        )
+
+
+                elif not incident["escalated"]:
+
+
+                    incident["escalated"] = True
+
+
+                    print(
+
+                        "\n[ESCALATE] Auto-Heal limit reached. "
+
+                        "Waiting for human intervention."
+
+                    )
+
+
+                    write_report(
+
+                        "### Escalation\n"
+
+                        f"Still drifting after "
+
+                        f"{MAX_HEAL_ATTEMPTS} attempts."
+
+                    )
+
+
+            # --------------------------------------
+
+            # VERIFY RECOVERY
+
+            # --------------------------------------
+
+
+            if (
+
+                incident is not None
+
+                and not drift_rows
+
+                and not unreachable_devices
+
+            ):
+
+
+                recovered_at = datetime.now().astimezone()
+
+
+                recovery_seconds = (
+
+                    recovered_at - incident["started_at"]
+
+                ).total_seconds()
+
+
+                for row in rows:
+
+
+                    if row["device"] in incident["devices"]:
+
+                        row["action"] = "VERIFIED_RECOVERED"
+
+
+                print(
+
+                    f"\n[RECOVERED] Incident "
+
+                    f"#{incident['number']} closed, "
+
+                    f"time to recover "
+
+                    f"{recovery_seconds:.0f}s"
+
+                )
+
+
+                write_report(
+
+                    "### RECOVERED\n"
+
+                    f"- Verified: "
+
+                    f"{recovered_at.isoformat(timespec='seconds')}\n"
+
+                    f"- Time to recover: "
+
+                    f"{recovery_seconds:.0f} seconds\n"
+
+                    f"- Attempts: {incident['attempts']}"
+
+                )
+
+
+                incident = None
+
+
+            # --------------------------------------
+
+            # DISPLAY RESULTS
+
+            # --------------------------------------
+
+
+            for row in rows:
+
+
+                if row["status"] == "COMPLIANT":
+
+                    symbol = "OK"
+
+
+                elif row["status"] == "DRIFT":
+
+                    symbol = "DRIFT"
+
+
+                else:
+
+                    symbol = "UNREACHABLE"
+
+
+                print(
+
+                    f"[{symbol}] {row['device']} "
+
+                    f"{row['code']} {row['item']} | "
+
+                    f"expected: {row['expected']} | "
+
+                    f"actual: {row['actual']}"
+
+                )
+
+
+            write_csv(rows)
+
+
+            elapsed = time.perf_counter() - start_time
+
+
+            print(
+
+                f"\npolled {len(devices)} devices "
+
+                f"in {elapsed:.2f}s"
+
+            )
+
+
+            # --------------------------------------
+
+            # CYCLE CONTROL
+
+            # --------------------------------------
+
+
+            if cycle < MAX_CYCLES:
+
+
+                print(
+
+                    f"\n[GUARDIAN] Next cycle in "
+
+                    f"{POLL_INTERVAL} seconds."
+
+                )
+
+
+                time.sleep(POLL_INTERVAL)
+
+
+        # ------------------------------------------
+
+        # FINISH TASK 4
+
+        # ------------------------------------------
 
 
         print(
 
-            f"\npolled {len(devices)} devices "
-
-            f"in {elapsed:.2f}s"
+            f"\n========================================"
 
         )
 
 
-        if cycle < MAX_CYCLES:
+        print(
 
-            time.sleep(POLL_INTERVAL)
+            f"[GUARDIAN-{NPM_XYZ}] "
+
+            f"TASK 4 COMPLETED"
+
+        )
 
 
-    print(
+        print(
 
-        f"\n[GUARDIAN-{NPM_XYZ}] "
+            f"Total cycles: {cycle}"
 
-        "Monitoring completed: 2 cycles."
+        )
 
-    )
+
+        if incident is not None:
+
+
+            print(
+
+                f"[WARNING] Incident "
+
+                f"#{incident['number']} is still open."
+
+            )
+
+
+            print(
+
+                "[WARNING] Some DRIFT has not been recovered."
+
+            )
+
+
+        else:
+
+
+            print(
+
+                "[OK] No open incident remains."
+
+            )
+
+
+        print(
+
+            "========================================"
+
+        )
+
+
+    except KeyboardInterrupt:
+
+
+        print(
+
+            f"\n\n[GUARDIAN-{NPM_XYZ}] "
+
+            "Monitoring stopped by user."
+
+        )
+
+
+        if incident is not None:
+
+
+            print(
+
+                f"[WARNING] Incident "
+
+                f"#{incident['number']} is still open."
+
+            )
 
 
 
 # ==================================================
 
-# 11. PROGRAM ENTRY POINT
+# 13. PROGRAM ENTRY POINT
 
 # ==================================================
 

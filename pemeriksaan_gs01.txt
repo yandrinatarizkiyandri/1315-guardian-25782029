@@ -1,0 +1,191 @@
+========== GS-01 TASK 4 ==========
+   210	# ==================================================
+   211	
+   212	# 3. GS-01: CHECK HOSTNAME
+   213	
+   214	# ==================================================
+   215	
+   216	
+   217	def check_hostname(connection, expected):
+   218	
+   219	    """Memeriksa hostname berdasarkan prompt perangkat."""
+   220	
+   221	
+   222	    prompt = connection.find_prompt().strip()
+   223	
+   224	
+   225	    actual = re.sub(
+   226	
+   227	        r"[#>]\s*\$",
+   228	
+   229	        "",
+   230	
+   231	        prompt
+   232	
+   233	    ).strip()
+   234	
+   235	
+   236	    status = (
+   237	
+   238	        "COMPLIANT"
+   239	
+   240	        if actual == expected
+   241	
+   242	        else "DRIFT"
+   243	
+   244	    )
+   245	
+   246	
+   247	    return (
+   248	
+   249	        "GS-01",
+   250	
+   251	        "hostname",
+   252	
+   253	        expected,
+   254	
+   255	        actual,
+   256	
+   257	        status,
+   258	
+   259	    )
+   260	
+
+========== GS-01 WATCH ASLI ==========
+   155	
+   156	
+   157	# ==================================================
+   158	
+   159	# 3. GS-01: CHECK HOSTNAME
+   160	
+   161	# ==================================================
+   162	
+   163	
+   164	def check_hostname(connection, expected):
+   165	
+   166	    """Memeriksa hostname perangkat."""
+   167	
+   168	
+   169	    prompt = connection.find_prompt().strip()
+   170	
+   171	
+   172	    actual = re.sub(r"[#>]\s*$", "", prompt).strip()
+   173	
+   174	
+   175	    status = (
+   176	
+   177	        "COMPLIANT"
+   178	
+   179	        if actual == expected
+   180	
+   181	        else "DRIFT"
+   182	
+   183	    )
+   184	
+   185	
+   186	    return "GS-01", "hostname", expected, actual, status
+   187	
+   188	
+   189	
+   190	# ==================================================
+   191	
+   192	# 4. GS-02: CHECK SYSLOG
+   193	
+   194	# ==================================================
+   195	
+
+========== PEMANGGIL GS-01 TASK 4 ==========
+   690	
+   691	        connection = ConnectHandler(
+   692	
+   693	            device_type=device["device_type"],
+   694	
+   695	            host=device["host"],
+   696	
+   697	            username=device["username"],
+   698	
+   699	            password=device["password"],
+   700	
+   701	            secret=device["secret"],
+   702	
+   703	            timeout=60,
+   704	
+   705	        )
+   706	
+   707	
+   708	        if device["become"]:
+   709	
+   710	            connection.enable()
+   711	
+   712	
+   713	        for code, item, expected in checks:
+   714	
+   715	
+   716	            if code == "GS-01":
+   717	
+   718	
+   719	                result = check_hostname(
+   720	
+   721	                    connection,
+   722	
+   723	                    expected
+   724	
+   725	                )
+   726	
+   727	
+   728	            elif code == "GS-02":
+   729	
+   730	
+   731	                result = check_syslog(
+   732	
+   733	                    connection,
+   734	
+   735	                    expected
+   736	
+   737	                )
+   738	
+   739	
+   740	            elif code == "GS-03":
+   741	
+   742	
+   743	                result = check_loopback(
+   744	
+   745	                    connection,
+
+========== PEMANGGIL GS-01 WATCH ==========
+   585	
+   586	            auth_timeout=60,
+   587	
+   588	        )
+   589	
+   590	
+   591	        if device["become"]:
+   592	
+   593	            connection.enable()
+   594	
+   595	
+   596	        for code, item, expected in checks:
+   597	
+   598	
+   599	            if code == "GS-01":
+   600	
+   601	                result = check_hostname(connection, expected)
+   602	
+   603	
+   604	            elif code == "GS-02":
+   605	
+   606	                result = check_syslog(connection, expected)
+   607	
+   608	
+   609	            elif code == "GS-03":
+   610	
+   611	                result = check_loopback(connection, expected)
+   612	
+   613	
+   614	            else:
+   615	
+   616	                result = check_vlan(connection, expected)
+   617	
+   618	
+   619	            result_code, result_item, exp, actual, status = result
+   620	

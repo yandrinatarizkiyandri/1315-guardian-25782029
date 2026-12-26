@@ -1,0 +1,17 @@
+Dec 16 18:14:46 10.0.137.187 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:14:49 10.0.137.187 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:14:50 10.0.137.187 %LINEPROTO-5-UPDOWN: Line protocol on Interface Loopback29, changed state to up
+Dec 16 18:14:53 10.0.137.187 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:06 10.0.137.75 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:06 10.0.137.122 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:06 10.0.137.171 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:06 10.0.137.74 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:06 10.0.137.219 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:06 10.0.137.26 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:48 10.0.137.75 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:49 10.0.137.219 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:49 10.0.137.26 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:49 10.0.137.122 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:49 10.0.137.74 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 16 18:16:49 10.0.137.171 %SYS-5-CONFIG_I: Configured from console by yandri on vty0 (10.0.137.131)
+Dec 17 07:33:23 10.0.137.187 %SYS-5-CONFIG_I: Configured from console by console
